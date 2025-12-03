@@ -1,0 +1,89 @@
+import express from "express";
+import multer from "multer";
+import {put, del} from "@vercel/blob";
+import { connectDB } from "./db.js";
+import Image from "./models/image.js";
+
+await connectDB();
+const app = express();
+
+// 정적파일 (html, css, js)
+app.use("/", express.static("./public")); // 미들웨어
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
+});
+
+// 이미지 업로드 API
+app.post("/api/upload", upload.single("image"), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: "No file uploaded" });
+    }
+
+    const file = req.file;
+
+    // Vercel Blob에 업로드
+    const blob = await put(`uploads/${Date.now()}-${file.originalname}`, file.buffer, {
+      access: "public",
+      addRandomSuffix: true,
+      token: process.env.BLOB_READ_WRITE_TOKEN,
+    });
+
+    // MongoDB에 메타데이터 저장
+    const imageDoc = await Image.create({
+      url: blob.url,
+      originalName: file.originalname,
+      size: file.size,
+    });
+
+    res.status(201).json(imageDoc);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to upload image" });
+  }
+});
+
+
+// 이미지 목록조회 API
+app.get("/api/images", async (req, res) => {
+  try {
+    const images = await Image.find().sort({ createdAt: -1 }).lean();
+    res.json(images);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to fetch images" });
+  }
+});
+
+
+// 이미지 삭제 API
+app.delete("/api/images/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    // DB에서 이미지 찾기
+    const image = await Image.findById(id);
+    if (!image) {
+      return res.status(404).json({ error: "Image not found" });
+    }
+
+    await del(image.url, {
+      token: process.env.BLOB_READ_WRITE_TOKEN,
+    });
+
+    // MongoDB에서 이미지 삭제
+    await Image.findByIdAndDelete(id);
+
+    res.json({ message: "Image deleted successfully" });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to delete image" });
+  }
+});
+
+const port = process.env.PORT;
+app.listen(port, () => {
+  console.log(`Server running on port: ${port}`);
+});
